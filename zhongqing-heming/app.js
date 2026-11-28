@@ -187,8 +187,6 @@
     unlockAudio();
     if (!audioContext) return false;
 
-    // 首次敲某一块时需要下载这一小段录音，给用户明确反馈而不是无声等待
-    if (!decodedAudio.has(key)) setNotice('正在加载这段真实录音，请稍候…');
     let buffer;
     try {
       buffer = await ensureClip(instrument, key, files);
