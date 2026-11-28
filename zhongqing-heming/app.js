@@ -56,8 +56,18 @@
     });
   }
 
-  // sources 是按优先级排列的格式列表（如编磬先 FLAC、失败回退 WAV）：
-  // 网络失败对同一源重试一次，解码失败则换下一个格式。
+  async function loadClipBytes(file) {
+    let bytes = clipBytes.get(file);
+    if (!bytes) {
+      bytes = await fetchClip(file);
+      clipBytes.set(file, bytes);
+    }
+    return bytes;
+  }
+
+  // sources 按优先级排列：对象 = 整包文件中的字节区间（一次请求拉完整包，
+  // 避免 130 个小文件各自吃一遍慢网络的往返延迟），字符串 = 独立小文件回退。
+  // 网络失败重试一次，解码失败则换下一个源。
   function ensureClip(kind, key, sources) {
     const cached = decodedAudio.get(key);
     if (cached) return Promise.resolve(cached);
@@ -65,13 +75,14 @@
     if (!pending) {
       pending = (async function () {
         let lastError = null;
-        for (const file of sources) {
+        for (const spec of sources) {
+          const file = typeof spec === 'string' ? spec : spec.p;
           let bytes = null;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-              bytes = clipBytes.get(file) || (await fetchClip(file));
-              clipBytes.set(file, bytes);
-              const buffer = await audioContext.decodeAudioData(bytes.slice(0));
+              bytes = await loadClipBytes(file);
+              const segment = typeof spec === 'string' ? bytes.slice(0) : bytes.slice(spec.s, spec.e);
+              const buffer = await audioContext.decodeAudioData(segment);
               decodedAudio.set(key, buffer);
               return buffer;
             } catch (error) {
@@ -510,6 +521,7 @@
     if (kind === 'qing' && qingImage.dataset.src && !qingImage.getAttribute('src')) {
       qingImage.src = qingImage.dataset.src;
     }
+    if (kind === 'qing') preloadPack('audio/qing-pack.flac');
 
     instrumentToggle.querySelectorAll('button').forEach(function (node) {
       const active = node.dataset.instrument === kind;
@@ -531,27 +543,26 @@
   syncHits();
   installUnlockListeners();
 
-  // 页面空闲后后台预取全部编钟录音（130 个小文件共约 2.2MB），预取完成后
-  // 点任何钟都即时出声；延迟启动，不占用首屏带宽。
-  function preloadBellClips() {
-    const files = window.AUDIO_FILES && window.AUDIO_FILES.bell;
-    if (!files) return;
-    const queue = Object.keys(files).map(function (key) { return files[key][0]; });
-    let index = 0;
-    function worker() {
-      if (index >= queue.length) return;
-      const file = queue[index]; index += 1;
-      fetch(file).then(function (response) {
-        return response.ok ? response.arrayBuffer() : null;
-      }).then(function (bytes) {
-        if (bytes) clipBytes.set(file, bytes);
-        worker();
-      }).catch(function () { worker(); });
-    }
-    for (let lane = 0; lane < 6; lane += 1) worker();
+  // 页面空闲后后台预取编钟录音整包（一个 2.2MB 请求比 130 个小文件各自
+  // 吃一遍慢网络往返快得多），预取完成后点任何钟都即时出声；编磬整包
+  // （5.5MB）在首次切到编磬时才开始预取。
+  const packFetching = new Set();
+  function preloadPack(url) {
+    if (clipBytes.has(url) || packFetching.has(url)) return;
+    packFetching.add(url);
+    fetch(url).then(function (response) {
+      return response.ok ? response.arrayBuffer() : null;
+    }).then(function (bytes) {
+      if (bytes) clipBytes.set(url, bytes);
+      packFetching.delete(url);
+    }).catch(function () {
+      packFetching.delete(url);
+      /* 预取失败不打扰用户，点击时会回退单文件 */
+    });
   }
-  if (window.requestIdleCallback) window.requestIdleCallback(preloadBellClips, { timeout: 4000 });
-  else window.setTimeout(preloadBellClips, 3000);
+  function preloadBellPack() { preloadPack('audio/bell-pack.mp3'); }
+  if (window.requestIdleCallback) window.requestIdleCallback(preloadBellPack, { timeout: 4000 });
+  else window.setTimeout(preloadBellPack, 3000);
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
