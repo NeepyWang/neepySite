@@ -102,12 +102,18 @@
     if (!audioContext) {
       try { audioContext = new AudioContextClass(); } catch (error) { return; }
     }
-    // iOS Safari / 鸿蒙等必须在用户手势的同步调用栈里真正 start 一个
-    // （静音）source，才能解锁音频输出；仅 resume() 不足以让后续异步
-    // 播放出声。这里放一个 1 采样的静音、增益为 0 的 source，人耳听不到。
+    if (audioContext.state === 'suspended') {
+      const resumeResult = audioContext.resume();
+      if (resumeResult && typeof resumeResult.catch === 'function') resumeResult.catch(function () {});
+    }
+    // 移动端（iOS Safari / 微信 X5 / 鸿蒙 / 安卓 WebView）必须在用户手势的
+    // 同步调用栈里真正播放一段静音音频，才能解锁音频输出；仅 resume()
+    // 不足以让后续异步播放出声。静音段需要足够长（0.25 秒），部分内核
+    // 对过短（1 采样）的预热不认可。用户听不到任何声音。
     if (!audioUnlocked) {
       try {
-        const silent = audioContext.createBuffer(1, 1, audioContext.sampleRate || 44100);
+        const sampleRate = audioContext.sampleRate || 44100;
+        const silent = audioContext.createBuffer(1, Math.max(1, Math.floor(sampleRate * 0.25)), sampleRate);
         const silentSource = audioContext.createBufferSource();
         silentSource.buffer = silent;
         const silentGain = audioContext.createGain();
@@ -118,10 +124,22 @@
         audioUnlocked = true;
       } catch (error) { /* 首次解锁失败则下次手势再试 */ }
     }
-    if (audioContext.state === 'suspended') {
-      const resumeResult = audioContext.resume();
-      if (resumeResult && typeof resumeResult.catch === 'function') resumeResult.catch(function () {});
-    }
+  }
+
+  // 微信安卓 X5 内核要求 WeixinJSBridge 就绪后音频通道才可用
+  if (/MicroMessenger/i.test(navigator.userAgent) && !window.WeixinJSBridge) {
+    document.addEventListener('WeixinJSBridgeReady', function () {
+      try { unlockAudio(); } catch (error) { /* ignore */ }
+    }, false);
+  }
+
+  // 手机浏览器（微信 X5 / iOS Safari / 鸿蒙）只认 touchstart/touchend/click
+  // 作为音频解锁手势，pointerdown 不算。这里在 document 捕获阶段监听全部
+  // 手势事件，任何一次触摸都会同步解锁音频（幂等，开销极小）。
+  function installUnlockListeners() {
+    ['touchstart', 'touchend', 'click', 'pointerdown'].forEach(function (type) {
+      document.addEventListener(type, unlockAudio, { capture: true, passive: true });
+    });
   }
 
   function syncVirtualLandscape() {
@@ -499,6 +517,7 @@
   renderHits();
   markMappedKeys();
   syncHits();
+  installUnlockListeners();
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
