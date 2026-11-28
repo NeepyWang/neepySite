@@ -566,13 +566,17 @@
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
-  // 手机慢网络下大图偶发下载失败：自动重试一次（带时间戳绕开失败缓存），
-  // 避免切到编磬后舞台永远空白。
+  // 编磬图加载失败时自动换源重试：先 WebP（402KB），失败降级原 PNG（1.26MB），
+  // 交替重试最多 6 次、间隔递增——慢网络下不再出现永久空白。
+  const QING_IMAGE_SOURCES = ['./qing.webp', './qing.png'];
+  let qingImageAttempts = 0;
   qingImage.addEventListener('error', function () {
-    if (!qingImage.dataset.retried) {
-      qingImage.dataset.retried = '1';
-      qingImage.src = './qing.png?r=' + Date.now();
-    }
+    qingImageAttempts += 1;
+    if (qingImageAttempts > 6) return;
+    const source = QING_IMAGE_SOURCES[qingImageAttempts % QING_IMAGE_SOURCES.length];
+    setTimeout(function () {
+      qingImage.src = source + '?r=' + Date.now();
+    }, 400 * qingImageAttempts);
   });
   if (bellImage.complete) syncBellHits();
 
