@@ -47,6 +47,7 @@
   // 完全一致（音色不变）。点击哪块就加载哪一块；编钟每段仅约 10KB，
   // 首次点击也能即时发声，避免整包大文件加载慢或中断导致无声。
   const clipPromises = new Map();
+  const clipBytes = new Map(); // url -> ArrayBuffer 预取缓存；decodeAudioData 会 detach 输入，解码时必须用副本
 
   function fetchClip(file) {
     return fetch(file).then(function (response) {
@@ -55,22 +56,29 @@
     });
   }
 
-  function ensureClip(kind, key, file) {
+  // sources 是按优先级排列的格式列表（如编磬先 FLAC、失败回退 WAV）：
+  // 网络失败对同一源重试一次，解码失败则换下一个格式。
+  function ensureClip(kind, key, sources) {
     const cached = decodedAudio.get(key);
     if (cached) return Promise.resolve(cached);
     let pending = clipPromises.get(key);
     if (!pending) {
       pending = (async function () {
         let lastError = null;
-        for (let attempt = 0;attempt < 3; attempt += 1) {
-          try {
-            const bytes = await fetchClip(file);
-            const buffer = await audioContext.decodeAudioData(bytes);
-            decodedAudio.set(key, buffer);
-            return buffer;
-          } catch (error) {
-            lastError = error;
-            await new Promise(function (resolve) { setTimeout(resolve, 300 * (attempt + 1)); });
+        for (const file of sources) {
+          let bytes = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              bytes = clipBytes.get(file) || (await fetchClip(file));
+              clipBytes.set(file, bytes);
+              const buffer = await audioContext.decodeAudioData(bytes.slice(0));
+              decodedAudio.set(key, buffer);
+              return buffer;
+            } catch (error) {
+              lastError = error;
+              if (bytes) break;
+              await new Promise(function (resolve) { setTimeout(resolve, 300); });
+            }
           }
         }
         clipPromises.delete(key);
@@ -162,8 +170,8 @@
   async function playItem(item) {
     if (!AudioContextClass || !item) return false;
     const key = audioKeyOf(item);
-    const file = window.AUDIO_FILES && window.AUDIO_FILES[instrument] && window.AUDIO_FILES[instrument][key];
-    if (!file) return false;
+    const files = window.AUDIO_FILES && window.AUDIO_FILES[instrument] && window.AUDIO_FILES[instrument][key];
+    if (!files || !files.length) return false;
 
     unlockAudio();
     if (!audioContext) return false;
@@ -172,7 +180,7 @@
     if (!decodedAudio.has(key)) setNotice('正在加载这段真实录音，请稍候…');
     let buffer;
     try {
-      buffer = await ensureClip(instrument, key, file);
+      buffer = await ensureClip(instrument, key, files);
     } catch (error) {
       return false;
     }
@@ -498,6 +506,10 @@
 
     bellImage.hidden = kind !== 'bell';
     qingImage.hidden = kind !== 'qing';
+    // 编磬图约 1.2MB：首次切到编磬时才开始下载，不拖慢首屏
+    if (kind === 'qing' && qingImage.dataset.src && !qingImage.getAttribute('src')) {
+      qingImage.src = qingImage.dataset.src;
+    }
 
     instrumentToggle.querySelectorAll('button').forEach(function (node) {
       const active = node.dataset.instrument === kind;
@@ -518,6 +530,28 @@
   markMappedKeys();
   syncHits();
   installUnlockListeners();
+
+  // 页面空闲后后台预取全部编钟录音（130 个小文件共约 2.2MB），预取完成后
+  // 点任何钟都即时出声；延迟启动，不占用首屏带宽。
+  function preloadBellClips() {
+    const files = window.AUDIO_FILES && window.AUDIO_FILES.bell;
+    if (!files) return;
+    const queue = Object.keys(files).map(function (key) { return files[key][0]; });
+    let index = 0;
+    function worker() {
+      if (index >= queue.length) return;
+      const file = queue[index]; index += 1;
+      fetch(file).then(function (response) {
+        return response.ok ? response.arrayBuffer() : null;
+      }).then(function (bytes) {
+        if (bytes) clipBytes.set(file, bytes);
+        worker();
+      }).catch(function () { worker(); });
+    }
+    for (let lane = 0; lane < 6; lane += 1) worker();
+  }
+  if (window.requestIdleCallback) window.requestIdleCallback(preloadBellClips, { timeout: 4000 });
+  else window.setTimeout(preloadBellClips, 3000);
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
