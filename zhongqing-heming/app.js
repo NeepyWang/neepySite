@@ -43,11 +43,43 @@
     '下二1': 37.12, '下二2': 41.74, '下二3': 46.41, '下二4': 51.14, '下二5': 55.92, '下二6': 61.26, '下二7': 71.16, '下二8': 77.34, '下二9': 83.57, '下二10': 90.74
   };
 
-  // 音频按需加载，避免首屏一次性读取二十余兆素材
-  const audioSources = {
-    bell: { file: './bell-audio-data.js', global: 'BELL_AUDIO_BASE64', promise: null },
-    qing: { file: './qing-audio-data.js', global: 'QING_AUDIO_BASE64', promise: null }
-  };
+  // 录音按需加载：每段录音是独立的小音频文件，音频字节与原 base64 数据
+  // 完全一致（音色不变）。点击哪块就加载哪一块；编钟每段仅约 10KB，
+  // 首次点击也能即时发声，避免整包大文件加载慢或中断导致无声。
+  const clipPromises = new Map();
+
+  function fetchClip(file) {
+    return fetch(file).then(function (response) {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.arrayBuffer();
+    });
+  }
+
+  function ensureClip(kind, key, file) {
+    const cached = decodedAudio.get(key);
+    if (cached) return Promise.resolve(cached);
+    let pending = clipPromises.get(key);
+    if (!pending) {
+      pending = (async function () {
+        let lastError = null;
+        for (let attempt = 0;attempt < 3; attempt += 1) {
+          try {
+            const bytes = await fetchClip(file);
+            const buffer = await audioContext.decodeAudioData(bytes);
+            decodedAudio.set(key, buffer);
+            return buffer;
+          } catch (error) {
+            lastError = error;
+            await new Promise(function (resolve) { setTimeout(resolve, 300 * (attempt + 1)); });
+          }
+        }
+        clipPromises.delete(key);
+        throw lastError || new Error('录音加载失败');
+      })();
+      clipPromises.set(key, pending);
+    }
+    return pending;
+  }
 
   const instrumentMeta = {
     bell: { seal: '钟', sub: '曾侯乙编钟 · 模拟演奏', hint: '点击钟体开始演奏', stageLabel: '可敲击的曾侯乙编钟', scaleLabel: '编钟音阶' },
@@ -104,28 +136,6 @@
     }
   }
 
-  function base64ToBytes(value) {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    return bytes.buffer;
-  }
-
-  function ensureAudio(kind) {
-    const source = audioSources[kind];
-    if (window[source.global]) return Promise.resolve(window[source.global]);
-    if (!source.promise) {
-      source.promise = new Promise(function (resolve, reject) {
-        const script = document.createElement('script');
-        script.src = source.file;
-        script.onload = function () { resolve(window[source.global]); };
-        script.onerror = function () { reject(new Error('音频素材加载失败')); };
-        document.body.appendChild(script);
-      });
-    }
-    return source.promise;
-  }
-
   function audioKeyOf(item) {
     if (instrument === 'bell') return `${item.id}_${bellMode === 'zheng' ? '正鼓音' : '侧鼓音'}`;
     return item.id;
@@ -133,22 +143,20 @@
 
   async function playItem(item) {
     if (!AudioContextClass || !item) return false;
-    let table;
-    try {
-      table = await ensureAudio(instrument);
-    } catch (error) {
-      return false;
-    }
     const key = audioKeyOf(item);
-    const encoded = table && table[key];
-    if (!encoded) return false;
+    const file = window.AUDIO_FILES && window.AUDIO_FILES[instrument] && window.AUDIO_FILES[instrument][key];
+    if (!file) return false;
 
     unlockAudio();
+    if (!audioContext) return false;
 
-    let buffer = decodedAudio.get(key);
-    if (!buffer) {
-      buffer = await audioContext.decodeAudioData(base64ToBytes(encoded));
-      decodedAudio.set(key, buffer);
+    // 首次敲某一块时需要下载这一小段录音，给用户明确反馈而不是无声等待
+    if (!decodedAudio.has(key)) setNotice('正在加载这段真实录音，请稍候…');
+    let buffer;
+    try {
+      buffer = await ensureClip(instrument, key, file);
+    } catch (error) {
+      return false;
     }
 
     while (activeSources.length >= 12) {
@@ -484,7 +492,6 @@
     renderHits();
     syncHits();
     markMappedKeys();
-    ensureAudio(kind).catch(function () { /* 用户再次点击时会重新尝试加载。 */ });
   }
 
   syncVirtualLandscape();
@@ -492,7 +499,6 @@
   renderHits();
   markMappedKeys();
   syncHits();
-  ensureAudio('bell').catch(function () { /* 忽略预加载失败。 */ });
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
