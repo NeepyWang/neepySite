@@ -566,6 +566,14 @@
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
+  // 手机慢网络下大图偶发下载失败：自动重试一次（带时间戳绕开失败缓存），
+  // 避免切到编磬后舞台永远空白。
+  qingImage.addEventListener('error', function () {
+    if (!qingImage.dataset.retried) {
+      qingImage.dataset.retried = '1';
+      qingImage.src = './qing.png?r=' + Date.now();
+    }
+  });
   if (bellImage.complete) syncBellHits();
 
   stage.addEventListener('pointerdown', function (event) {
