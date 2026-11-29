@@ -775,32 +775,60 @@ const QUIZ_CLIPS = {
 };
 const QUIZ_POOL = {};
 let quizWarmed = false;
+
+/* GitHub Pages 从国内访问极慢（jin.mp3 2.6MB 要几十秒），jsDelivr 对同一仓库
+   做国内 CDN 加速。只在 github.io 域名下切换，本地预览仍走相对路径。 */
+const BAYIN_CDN = "https://cdn.jsdelivr.net/gh/NeepyWang/neepySite@main/bayin-experience/";
+const USE_CDN = /(^|\.)github\.io$/i.test(location.hostname);
+function audioUrl(path){
+  return USE_CDN ? BAYIN_CDN + String(path).replace(/^\.\//,"") : path;
+}
+/* 后台把音频拉取成 blob（内存缓存），成功后换成 blob URL：点击时零网络、零重缓冲。
+   失败则保留原网络源，播放逻辑不变。 */
+function warmBlob(url, onReady){
+  fetch(url).then(r=>{ if(!r.ok) throw new Error("HTTP "+r.status); return r.blob(); })
+    .then(blob=>{ onReady(URL.createObjectURL(blob)); })
+    .catch(()=>{});
+}
+
 function warmQuizAudio(){
   if(quizWarmed) return;
   quizWarmed = true;
   Object.keys(QUIZ_CLIPS).forEach(id=>{
-    QUIZ_CLIPS[id].forEach(url=>{
-      if(QUIZ_POOL[url]) return;
+    QUIZ_CLIPS[id].forEach(src=>{
+      if(QUIZ_POOL[src]) return;
+      const url = audioUrl(src);
       const a = new Audio();
       a.preload = "auto";
       a.src = url;
       a.load();
-      QUIZ_POOL[url] = a;
+      QUIZ_POOL[src] = a;
+      warmBlob(url, function(blobUrl){
+        const warm = new Audio();
+        warm.preload = "auto"; warm.src = blobUrl; warm.load();
+        QUIZ_POOL[src] = warm;   /* key 仍是相对路径，取用时自然命中 */
+      });
     });
   });
 }
 
-/* 预加载八段真实录音：页面载入时就建好播放器并缓冲，
-   避免第一次点击时媒体管线冷启动约 1 秒的延迟；排版与玩法不变。 */
+/* 预加载八段真实录音：页面载入即从 CDN 拉取并缓存成 blob，
+   点击时从内存播放，真正即时出声；排版与玩法不变。 */
 const AUDIO_POOL = {};
 (function warmAudio(){
   Object.keys(AUDIO_SOURCES).forEach(id=>{
     if(!AUDIO_SOURCES[id]) return;
+    const url = audioUrl(AUDIO_SOURCES[id]);
     const a = new Audio();
     a.preload = "auto";
-    a.src = AUDIO_SOURCES[id];
+    a.src = url;
     a.load();
     AUDIO_POOL[id] = a;
+    warmBlob(url, function(blobUrl){
+      const warm = new Audio();
+      warm.preload = "auto"; warm.src = blobUrl; warm.load();
+      AUDIO_POOL[id] = warm;
+    });
   });
 })();
 
@@ -1243,7 +1271,7 @@ function playInstrument(index){
     stopAll();
     const credit = AUDIO_CREDITS[it.id];
     setPlaying(index, credit ? "真实录音 · "+credit : "真实录音");
-    const a = AUDIO_POOL[it.id] || new Audio(AUDIO_SOURCES[it.id]);
+    const a = AUDIO_POOL[it.id] || new Audio(audioUrl(AUDIO_SOURCES[it.id]));
     AUDIO_POOL[it.id] = a;
     try{ a.currentTime = 0; }catch(e){}
     audioEl = a;
@@ -1400,7 +1428,7 @@ function playCue(inst, clipUrl){
   const url = clipUrl || (clips && clips.length
     ? clips[Math.floor(Math.random()*clips.length)] : "");
   if(url){
-    const a = QUIZ_POOL[url] || new Audio(url);
+    const a = QUIZ_POOL[url] || new Audio(audioUrl(url));
     QUIZ_POOL[url] = a;
     a.onerror = null; a.onended = null;  /* 清掉上一次播放留下的回调 */
     stopAll();                            /* 停掉上一题 / 展厅正在播放的声音 */

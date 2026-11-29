@@ -49,8 +49,16 @@
   const clipPromises = new Map();
   const clipBytes = new Map(); // url -> ArrayBuffer 预取缓存；decodeAudioData 会 detach 输入，解码时必须用副本
 
+  // GitHub Pages 从国内访问极慢（整包要几十秒），jsDelivr 对同一个仓库做国内 CDN 加速。
+  // 只在 github.io 域名下切换；本地预览仍走相对路径，方便离线调试。
+  const USE_CDN = /(^|\.)github\.io$/i.test(location.hostname);
+  const CDN_ROOT = 'https://cdn.jsdelivr.net/gh/NeepyWang/neepySite@main/zhongqing-heming/';
+  function audioUrl(file) {
+    return USE_CDN ? CDN_ROOT + String(file).replace(/^\.\//, '') : file;
+  }
+
   function fetchClip(file) {
-    return fetch(file).then(function (response) {
+    return fetch(audioUrl(file)).then(function (response) {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.arrayBuffer();
     });
@@ -129,11 +137,16 @@
   // AudioContext 在点击当下创建并 resume，否则等大体积录音脚本异步加载完后，
   // 手势授权已过期，AudioContext 保持 suspended，source.start() 会静默无声。
   // 这里不触碰任何录音素材（bell/qing-audio-data.js 保持不变）。
+  function getAudioContext() {
+    if (!audioContext && AudioContextClass) {
+      try { audioContext = new AudioContextClass(); } catch (error) { return null; }
+    }
+    return audioContext;
+  }
+
   function unlockAudio() {
     if (!AudioContextClass) return;
-    if (!audioContext) {
-      try { audioContext = new AudioContextClass(); } catch (error) { return; }
-    }
+    if (!getAudioContext()) return;
     if (audioContext.state === 'suspended') {
       const resumeResult = audioContext.resume();
       if (resumeResult && typeof resumeResult.catch === 'function') resumeResult.catch(function () {});
@@ -532,7 +545,7 @@
     if (kind === 'qing' && qingImage.dataset.src && !qingImage.getAttribute('src')) {
       qingImage.src = qingImage.dataset.src;
     }
-    if (kind === 'qing') preloadPack('audio/qing-pack.flac');
+    if (kind === 'qing') preloadPack('audio/qing-pack.flac', 'qing');
 
     instrumentToggle.querySelectorAll('button').forEach(function (node) {
       const active = node.dataset.instrument === kind;
@@ -558,22 +571,51 @@
   // 吃一遍慢网络往返快得多），预取完成后点任何钟都即时出声；编磬整包
   // （5.5MB）在首次切到编磬时才开始预取。
   const packFetching = new Set();
-  function preloadPack(url) {
+  function preloadPack(url, kind) {
     if (clipBytes.has(url) || packFetching.has(url)) return;
     packFetching.add(url);
-    fetch(url).then(function (response) {
+    fetch(audioUrl(url)).then(function (response) {
       return response.ok ? response.arrayBuffer() : null;
     }).then(function (bytes) {
-      if (bytes) clipBytes.set(url, bytes);
+      if (bytes) {
+        clipBytes.set(url, bytes);
+        warmDecodePack(kind, url, bytes);
+      }
       packFetching.delete(url);
     }).catch(function () {
       packFetching.delete(url);
       /* 预取失败不打扰用户，点击时会回退单文件 */
     });
   }
-  function preloadBellPack() { preloadPack('audio/bell-pack.mp3'); }
-  if (window.requestIdleCallback) window.requestIdleCallback(preloadBellPack, { timeout: 4000 });
-  else window.setTimeout(preloadBellPack, 3000);
+
+  // 整包下载完成后立刻把每一段解码进内存：点击时 decodedAudio 直接命中，
+  // 连 decodeAudioData 都省掉，真正做到点哪响哪（慢网络也无需等待）。
+  async function warmDecodePack(kind, packUrl, bytes) {
+    if (!AudioContextClass) return;
+    const table = window.AUDIO_FILES && window.AUDIO_FILES[kind];
+    if (!table) return;
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    for (const key of Object.keys(table)) {
+      if (decodedAudio.has(key)) continue;
+      const spec = table[key].find(function (s) { return typeof s !== 'string' && s.p === packUrl; });
+      if (!spec) continue;
+      try {
+        // decodeAudioData 会 detach 传入 buffer，必须用副本，避免破坏整包缓存。
+        const buffer = await ctx.decodeAudioData(bytes.slice(spec.s, spec.e));
+        decodedAudio.set(key, buffer);
+      } catch (error) { /* 单段失败不影响其它段，点击时会即时重试该段 */ }
+    }
+  }
+
+  // 页面加载即后台下载两件乐器整包并解码（不再等 idle、也不等切到编磬）。
+  // 用户浏览页面的这几秒里缓存就填满了，首次点击也能即时出声。
+  function prewarmPacks() {
+    preloadPack('audio/bell-pack.mp3', 'bell');
+    preloadPack('audio/qing-pack.flac', 'qing');
+  }
+  if (window.requestIdleCallback) window.requestIdleCallback(prewarmPacks, { timeout: 1200 });
+  else window.setTimeout(prewarmPacks, 600);
 
   bellImage.addEventListener('load', function () { if (instrument === 'bell') syncBellHits(); }, { once: true });
   qingImage.addEventListener('load', function () { if (instrument === 'qing') syncQingHits(); }, { once: true });
