@@ -75,7 +75,20 @@
     if (!pending) {
       pending = (async function () {
         let lastError = null;
-        for (const spec of sources) {
+        // 慢网络（如 GitHub Pages 从国内访问）下整包要几十秒才能下完，
+        // 若点击时死等整包会长时间无声。调整尝试顺序：整包只有在已预取
+        // 到内存（clipBytes 命中）时才优先用；否则先用独立小文件快速出声，
+        // 整包保留在末尾兜底。这样快网络用整包切片秒响，慢网络用小文件即响。
+        const ordered = sources.slice().sort(function (a, b) {
+          const aPack = typeof a !== 'string';
+          const bPack = typeof b !== 'string';
+          const aReady = aPack && clipBytes.has(a.p);
+          const bReady = bPack && clipBytes.has(b.p);
+          if (aReady !== bReady) return aReady ? -1 : 1;
+          if (aPack !== bPack) return aPack ? 1 : -1;
+          return 0;
+        });
+        for (const spec of ordered) {
           const file = typeof spec === 'string' ? spec : spec.p;
           let bytes = null;
           for (let attempt = 0; attempt < 2; attempt += 1) {
