@@ -414,7 +414,13 @@ var key=new THREE.DirectionalLight(0xfff3e5,1.40);key.position.set(-3,9,5);scene
 var fill=new THREE.DirectionalLight(0xe3eaf5,.48);fill.position.set(4,4,-6);scene.add(fill);
 var under=new THREE.DirectionalLight(0xfff3e5,1.05);under.position.set(1,-7,4);scene.add(under);
 var qin=new THREE.Group();scene.add(qin);
-new THREE.GLTFLoader().load("./assets/jiuxiao-huanpei.glb",function(gltf){
+/* GitHub Pages 服务器在国外，国内下载 4MB 的 glb 要几分钟；jsDelivr 对同一仓库
+   做国内 CDN 加速（实测 4MB 约 9 秒），且带 CORS 头。仅在 github.io 域名下切换，
+   本地预览仍走相对路径。 */
+var GLB_URL = /(^|\.)github\.io$/i.test(location.hostname)
+  ? "https://cdn.jsdelivr.net/gh/NeepyWang/neepySite@main/jiuxiao-huanpei/assets/jiuxiao-huanpei.glb"
+  : "./assets/jiuxiao-huanpei.glb";
+new THREE.GLTFLoader().load(GLB_URL,function(gltf){
   gltf.scene.traverse(function(o){
     if(!o.isMesh)return;
     o.castShadow=true;o.receiveShadow=true;
